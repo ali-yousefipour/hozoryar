@@ -3,6 +3,21 @@ plugins {
   id 'expo-module-gradle-plugin'
 }
 
+// The Expo plugin needs a versioned Android library; an omitted versionName
+// crashes Expo autolinking before Gradle can configure publishing components.
+group = 'ir.hozoryar.wifi'
+version = '1.0.0'
+
 android {
-  namespace "ir.hozoryar.wifi"
+  namespace 'ir.hozoryar.wifi'
+  compileSdk rootProject.ext.has('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 36
+  defaultConfig {
+    minSdk rootProject.ext.has('minSdkVersion') ? rootProject.ext.minSdkVersion : 24
+    targetSdk rootProject.ext.has('targetSdkVersion') ? rootProject.ext.targetSdkVersion : 36
+    versionCode 1
+    versionName '1.0.0'
+  }
+  publishing {
+    singleVariant('release')
+  }
 }

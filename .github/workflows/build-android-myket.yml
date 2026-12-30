@@ -38,7 +38,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
       - name: Validate release safeguards and API rules
         run: |
-          node --test tests/mobile-release-config.test.mjs
+          node --test tests/mobile-release-config.test.mjs tests/mobile-work-report.test.mjs
           node --check mobile/app.config.js
           node --check mobile/api-config.mjs
           node --check mobile/plugins/withReleaseSigning.js
