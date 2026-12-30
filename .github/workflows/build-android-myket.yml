@@ -16,7 +16,58 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  android-qa:
+    name: Android compile and UI/API safeguards (no signing secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+      - name: Validate release safeguards and API rules
+        run: |
+          node --test tests/mobile-release-config.test.mjs
+          node --check mobile/app.config.js
+          node --check mobile/api-config.mjs
+          node --check mobile/plugins/withReleaseSigning.js
+          node --check mobile/plugins/withReleaseHardening.js
+      - name: Install locked dependencies
+        working-directory: mobile
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+      - name: Prebuild native Android sources
+        working-directory: mobile
+        env:
+          CI: 'true'
+        run: npx expo prebuild --clean --platform android --no-install
+      - name: Compile QA debug APK
+        working-directory: mobile/android
+        env:
+          GRADLE_OPTS: '-Xmx4g -XX:MaxMetaspaceSize=1g'
+        run: |
+          chmod +x gradlew
+          ./gradlew app:assembleDebug --no-daemon --stacktrace --console=plain --max-workers=2 --build-cache
+      - name: Upload private QA APK (debug, NOT for Myket)
+        uses: actions/upload-artifact@v4
+        with:
+          name: hozoryar-debug-qa-${{ github.sha }}
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
   signed-apk:
+    needs: android-qa
     name: Build and verify signed APK
     runs-on: ubuntu-latest
     timeout-minutes: 90
