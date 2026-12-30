@@ -42,7 +42,7 @@ test('release uses independent keystore signing and hardens Android backup',()=>
   const signing=readFileSync(new URL('../mobile/plugins/withReleaseSigning.js',import.meta.url),'utf8');
   assert.match(signing,/HOZORYAR_MYKET_STORE_FILE/);
   assert.match(signing,/signingConfig signingConfigs\.hozoryarRelease/);
-  assert.match(signing,/signingConfigs\.debug/); // removed from buildTypes.release
+  assert.doesNotMatch(signing,/^\s*signingConfig signingConfigs\.debug\s*$/m); // never add a debug signing assignment
   const hardening=readFileSync(new URL('../mobile/plugins/withReleaseHardening.js',import.meta.url),'utf8');
   assert.match(hardening,/allowBackup/);
   assert.match(hardening,/cleartextTrafficPermitted="false"/);
