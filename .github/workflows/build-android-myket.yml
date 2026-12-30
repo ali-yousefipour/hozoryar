@@ -1,0 +1,167 @@
+name: Hozoryar Android - Myket signed candidate
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'ci/android-candidate/**'
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/build-android-myket.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hozoryar-myket-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  signed-apk:
+    name: Build and verify signed APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CI: 'true'
+      GITHUB_ACTIONS: 'true'
+      HOZORYAR_MYKET_BUILD: 'true'
+      HOZORYAR_API_BASE_URL: ${{ secrets.HOZORYAR_API_BASE_URL }}
+      HOZORYAR_MYKET_KEYSTORE_BASE64: ${{ secrets.HOZORYAR_MYKET_KEYSTORE_BASE64 }}
+      HOZORYAR_MYKET_STORE_PASSWORD: ${{ secrets.HOZORYAR_MYKET_STORE_PASSWORD }}
+      HOZORYAR_MYKET_KEY_ALIAS: ${{ secrets.HOZORYAR_MYKET_KEY_ALIAS }}
+      HOZORYAR_MYKET_KEY_PASSWORD: ${{ secrets.HOZORYAR_MYKET_KEY_PASSWORD }}
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+      - name: Validate secrets and release configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in HOZORYAR_API_BASE_URL HOZORYAR_MYKET_KEYSTORE_BASE64 HOZORYAR_MYKET_STORE_PASSWORD HOZORYAR_MYKET_KEY_ALIAS HOZORYAR_MYKET_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required Hozoryar repository secret: $name"
+              exit 1
+            fi
+          done
+          node - <<'NODE'
+          const config = require('./mobile/app.config.js')();
+          const expected = require('./mobile/package.json').version;
+          const lock = require('./mobile/package-lock.json');
+          if (config.version !== expected || lock.packages[''].version !== expected)
+            throw Error('Android, package and lockfile versions must match');
+          if (config.android.package !== 'ir.hozoryar.app') throw Error('Unexpected app identity');
+          if (!Number.isInteger(config.android.versionCode) || config.android.versionCode < 1)
+            throw Error('Invalid Android versionCode');
+          const u = new URL(config.extra.apiBaseUrl);
+          if (u.protocol !== 'https:' || u.hostname.endsWith('.example') || u.pathname !== '/' ||
+              u.username || u.password || u.search || u.hash) throw Error('Real HTTPS API origin required');
+          console.log('Validated unique Hozoryar identity and HTTPS API origin');
+          NODE
+      - name: Test release identity, HTTPS configuration and signing guards
+        run: node --test tests/mobile-release-config.test.mjs
+      - name: Install exact Android dependencies
+        working-directory: mobile
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+      - name: Validate Android JS and existing tests
+        working-directory: mobile
+        shell: bash
+        run: |
+          node --check app.config.js
+          node --check plugins/withReleaseSigning.js
+          node --check plugins/withReleaseHardening.js
+          node --check api-config.mjs
+      - name: Generate Android project
+        working-directory: mobile
+        run: npx expo prebuild --clean --platform android --no-install
+      - name: Validate release cannot use debug signing
+        working-directory: mobile
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          s=Path('android/app/build.gradle').read_text()
+          m=re.search(r'buildTypes\s*\{',s)
+          assert m, 'buildTypes missing'
+          rel=re.search(r'\brelease\s*\{',s[m.end():])
+          assert rel, 'release block missing'
+          start=m.end()+rel.end()
+          depth=1
+          end=start
+          while end<len(s) and depth:
+              if s[end]=='{': depth+=1
+              elif s[end]=='}': depth-=1
+              end+=1
+          assert depth==0
+          body=s[start:end-1]
+          assert re.search(r'signingConfig\s+signingConfigs\.hozoryarRelease',body), 'Release signing not configured'
+          assert not re.search(r'signingConfig\s+signingConfigs\.debug',body), 'Debug signing forbidden'
+          assert 'hozoryarRelease {' in s, 'Release keystore configuration missing'
+          print('Verified dedicated Hozoryar Myket signing in generated Gradle')
+          PY
+      - name: Restore dedicated Hozoryar signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$HOZORYAR_MYKET_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/hozoryar-release.jks"
+          test -s "$RUNNER_TEMP/hozoryar-release.jks"
+          keytool -list -keystore "$RUNNER_TEMP/hozoryar-release.jks" -storepass "$HOZORYAR_MYKET_STORE_PASSWORD" -alias "$HOZORYAR_MYKET_KEY_ALIAS" >/dev/null
+          echo "HOZORYAR_MYKET_STORE_FILE=$RUNNER_TEMP/hozoryar-release.jks" >> "$GITHUB_ENV"
+      - name: Build release APK
+        working-directory: mobile/android
+        env:
+          GRADLE_OPTS: '-Xmx4g -XX:MaxMetaspaceSize=1g'
+        run: |
+          chmod +x gradlew
+          ./gradlew app:assembleRelease --no-daemon --stacktrace --console=plain --max-workers=2 --build-cache
+      - name: Verify APK signature, certificate, identity and version
+        working-directory: mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          test -s "$APK"
+          BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/apk-signature.txt"
+          grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/apk-signature.txt"
+          grep -q 'Signer #1 certificate SHA-256 digest:' "$RUNNER_TEMP/apk-signature.txt"
+          keytool -exportcert -rfc -keystore "$RUNNER_TEMP/hozoryar-release.jks" -storepass "$HOZORYAR_MYKET_STORE_PASSWORD" -alias "$HOZORYAR_MYKET_KEY_ALIAS" > "$RUNNER_TEMP/hozoryar-cert.pem"
+          openssl x509 -in "$RUNNER_TEMP/hozoryar-cert.pem" -outform DER | sha256sum | cut -d' ' -f1 > "$RUNNER_TEMP/expected-cert.sha"
+          grep 'Signer #1 certificate SHA-256 digest:' "$RUNNER_TEMP/apk-signature.txt" | head -1 | sed 's/.*digest: //' | tr -d ':' | tr '[:upper:]' '[:lower:]' > "$RUNNER_TEMP/actual-cert.sha"
+          diff -u "$RUNNER_TEMP/expected-cert.sha" "$RUNNER_TEMP/actual-cert.sha"
+          if openssl x509 -in "$RUNNER_TEMP/hozoryar-cert.pem" -noout -subject | grep -Eiq 'Android Debug'; then
+            echo '::error::Debug certificate cannot sign release APK'; exit 1
+          fi
+          "$BUILD_TOOLS/aapt" dump badging "$APK" | grep -q "package: name='ir.hozoryar.app'"
+          VERSION="$(node -p "require('./package.json').version")"
+          "$BUILD_TOOLS/aapt" dump badging "$APK" | grep -q "versionName='$VERSION'"
+          for abi in armeabi-v7a arm64-v8a; do
+            unzip -Z1 "$APK" | grep -q "^lib/$abi/" || { echo "::error::Missing $abi native libraries"; exit 1; }
+          done
+          mkdir -p release
+          cp "$APK" "release/hozoryar-myket-$VERSION.apk"
+          (cd release && sha256sum "hozoryar-myket-$VERSION.apk" > "hozoryar-myket-$VERSION.apk.sha256")
+          echo "Signed Hozoryar APK validated for package ir.hozoryar.app and version $VERSION" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload private signed APK candidate (no publication to Myket)
+        uses: actions/upload-artifact@v4
+        with:
+          name: hozoryar-myket-signed-${{ github.sha }}
+          path: mobile/release/*
+          if-no-files-found: error
+          retention-days: 30
+      - name: Remove sensitive signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/hozoryar-release.jks" "$RUNNER_TEMP/hozoryar-cert.pem"
