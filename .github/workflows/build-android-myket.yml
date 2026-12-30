@@ -46,6 +46,14 @@ jobs:
       - name: Install locked dependencies
         working-directory: mobile
         run: npm ci --legacy-peer-deps --no-audit --no-fund
+      - name: Normalize Expo PNG icon for Android resource generation
+        working-directory: mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/hozoryar-image-venv"
+          "$RUNNER_TEMP/hozoryar-image-venv/bin/pip" install --disable-pip-version-check --quiet Pillow==11.3.0
+          "$RUNNER_TEMP/hozoryar-image-venv/bin/python" scripts/normalize-android-assets.py
       - name: Prebuild native Android sources
         working-directory: mobile
         env:
@@ -133,6 +141,14 @@ jobs:
           node --check plugins/withReleaseSigning.js
           node --check plugins/withReleaseHardening.js
           node --check api-config.mjs
+      - name: Normalize Expo PNG icon for Android resource generation
+        working-directory: mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/hozoryar-image-venv"
+          "$RUNNER_TEMP/hozoryar-image-venv/bin/pip" install --disable-pip-version-check --quiet Pillow==11.3.0
+          "$RUNNER_TEMP/hozoryar-image-venv/bin/python" scripts/normalize-android-assets.py
       - name: Generate Android project
         working-directory: mobile
         run: npx expo prebuild --clean --platform android --no-install
