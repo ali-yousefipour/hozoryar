@@ -1,0 +1,92 @@
+name: Hozoryar Android - Debug APK
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'ci/android-candidate/**'
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/build-android-myket.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hozoryar-android-debug-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android-qa:
+    name: Build Hozoryar debug APK (no release signing)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+      - name: Validate release safeguards and API rules
+        run: |
+          node --test tests/mobile-release-config.test.mjs tests/mobile-work-report.test.mjs
+          node --check mobile/app.config.js
+          node --check mobile/api-config.mjs
+          node --check mobile/plugins/withReleaseSigning.js
+          node --check mobile/plugins/withReleaseHardening.js
+      - name: Install locked dependencies
+        working-directory: mobile
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+      - name: Normalize Expo PNG icon for Android resource generation
+        working-directory: mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/hozoryar-image-venv"
+          "$RUNNER_TEMP/hozoryar-image-venv/bin/pip" install --disable-pip-version-check --quiet Pillow==11.3.0
+          "$RUNNER_TEMP/hozoryar-image-venv/bin/python" scripts/normalize-android-assets.py
+      - name: Prebuild native Android sources
+        working-directory: mobile
+        env:
+          CI: 'true'
+        run: npx expo prebuild --clean --platform android --no-install
+      - name: Compile QA debug APK
+        working-directory: mobile/android
+        env:
+          GRADLE_OPTS: '-Xmx4g -XX:MaxMetaspaceSize=1g'
+        run: |
+          chmod +x gradlew
+          ./gradlew app:assembleDebug --no-daemon --stacktrace --console=plain --max-workers=2 --build-cache
+      - name: Verify debug APK and generate SHA-256
+        working-directory: mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          mkdir -p release
+          cp "$APK" release/hozoryar-debug.apk
+          (cd release && sha256sum hozoryar-debug.apk > hozoryar-debug.apk.sha256)
+          echo "### Hozoryar debug APK" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Built: app:assembleDebug" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Package: ir.hozoryar.app" >> "$GITHUB_STEP_SUMMARY"
+          echo "- SHA-256: $(sha256sum "$APK" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Intended only for internal QA; not signed with Myket release key" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload private debug APK (not for Myket)
+        uses: actions/upload-artifact@v4
+        with:
+          name: hozoryar-debug-${{ github.sha }}
+          path: |
+            mobile/release/hozoryar-debug.apk
+            mobile/release/hozoryar-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
